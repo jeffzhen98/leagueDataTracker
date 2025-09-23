@@ -1,10 +1,8 @@
 import { NextResponse } from "next/server";
+import { riotFetch } from "@/lib/riot";
+import { cacheSet } from "@/lib/cache";
 
-type RiotAccount = {
-  puuid: string;
-  gameName: string;
-  tagLine: string;
-};
+type RiotAccount = { puuid: string; gameName: string; tagLine: string };
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
@@ -16,31 +14,18 @@ export async function GET(req: Request) {
   }
 
   try {
-    const region = process.env.RIOT_REGION ?? "americas";
-    const key = process.env.RIOT_API_KEY;
+    const data = (await riotFetch(
+      `/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(
+        gameName
+      )}/${encodeURIComponent(tagLine)}`
+    )) as RiotAccount;
 
-    if (!key) {
-      return NextResponse.json({ error: "API key missing" }, { status: 500 });
-    }
+    // cache puuid for quick reuse (keyed by riotId)
+    const riotIdKey = `riotid:${gameName.toLowerCase()}#${tagLine.toLowerCase()}`;
+    cacheSet(riotIdKey, data.puuid, 10 * 60 * 1000); // 10 min TTL
 
-    const url = `https://${region}.api.riotgames.com/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(
-      gameName
-    )}/${encodeURIComponent(tagLine)}`;
-
-    const res = await fetch(url, {
-      headers: { "X-Riot-Token": key },
-    });
-
-    if (!res.ok) {
-      const text = await res.text();
-      return NextResponse.json({ error: text || res.statusText }, { status: res.status });
-    }
-
-    const data = (await res.json()) as RiotAccount;
-
-    // Pass Riot’s payload straight back
     return NextResponse.json(data);
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (e: any) {
+    return NextResponse.json({ error: e.message }, { status: 500 });
   }
 }

@@ -1,107 +1,145 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 
-type RiotAccount = {
-  puuid: string;
-  gameName: string;
-  tagLine: string;
+type Account = { puuid: string; gameName: string; tagLine: string };
+type MatchRow = {
+  id: string;
+  expanded: boolean;
+  loadingTimeline?: boolean;
+  timeline?: any;
+  loadingMatch?: boolean;
+  match?: any;
+  error?: string | null;
 };
 
 export default function Page() {
   const [gameName, setGameName] = useState("");
   const [tagLine, setTagLine] = useState("");
-  const [account, setAccount] = useState<RiotAccount | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [debugPayload, setDebugPayload] = useState<any>(null); // shown in UI + console
-  const [copied, setCopied] = useState(false);
+  const [acct, setAcct] = useState<Account | null>(null);
+  const [loadingAcct, setLoadingAcct] = useState(false);
+  const [acctErr, setAcctErr] = useState<string | null>(null);
 
-  const fetchAccount = async () => {
-    setLoading(true);
-    setError(null);
-    setAccount(null);
-    setDebugPayload(null);
-    setCopied(false);
+  const [matches, setMatches] = useState<MatchRow[]>([]);
+  const [loadingMatches, setLoadingMatches] = useState(false);
+  const [matchesErr, setMatchesErr] = useState<string | null>(null);
 
+  const riotId = useMemo(
+    () => (gameName && tagLine ? `${gameName}#${tagLine}` : ""),
+    [gameName, tagLine]
+  );
+
+  async function lookupAccount() {
+    setLoadingAcct(true);
+    setAcctErr(null);
+    setAcct(null);
+    setMatches([]);
     try {
-      const url = `/api/riot?gameName=${encodeURIComponent(
-        gameName.trim()
-      )}&tagLine=${encodeURIComponent(tagLine.trim())}`;
+      const res = await fetch(
+        `/api/riot?gameName=${encodeURIComponent(
+          gameName.trim()
+        )}&tagLine=${encodeURIComponent(tagLine.trim())}`
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
+      setAcct({ puuid: data.puuid, gameName: data.gameName, tagLine: data.tagLine });
+    } catch (e: any) {
+      setAcctErr(e.message);
+    } finally {
+      setLoadingAcct(false);
+    }
+  }
 
-      const res = await fetch(url);
+  async function loadMatches() {
+    if (!acct?.puuid) return;
+    setLoadingMatches(true);
+    setMatchesErr(null);
+    setMatches([]);
+    try {
+      const res = await fetch(
+        `/api/riot/matches?puuid=${encodeURIComponent(acct.puuid)}&start=0&count=10`
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
+      const rows: MatchRow[] = (data.matchIds as string[]).map((id) => ({
+        id,
+        expanded: false,
+        error: null,
+      }));
+      setMatches(rows);
+    } catch (e: any) {
+      setMatchesErr(e.message);
+    } finally {
+      setLoadingMatches(false);
+    }
+  }
 
-      // Read as text first so we can log non-JSON cases (like HTML errors)
-      const bodyText = await res.text();
-      let data: any;
+  async function toggleRow(id: string) {
+    setMatches((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, expanded: !r.expanded } : r))
+    );
+
+    // If expanding and no timeline loaded yet, fetch it
+    const row = matches.find((m) => m.id === id);
+    const goingToExpand = !(row?.expanded ?? false);
+    if (goingToExpand && !row?.timeline) {
+      setMatches((prev) =>
+        prev.map((r) => (r.id === id ? { ...r, loadingTimeline: true, error: null } : r))
+      );
       try {
-        data = JSON.parse(bodyText);
-      } catch {
-        data = { _nonJson: true, body: bodyText };
-      }
-
-      // Log for F12
-      console.log("GET /api/riot response:", {
-        status: res.status,
-        ok: res.ok,
-        data,
-      });
-
-      // Also show in-page for quick inspection
-      setDebugPayload({ status: res.status, ok: res.ok, data });
-
-      if (!res.ok) {
-        throw new Error(
-          (data && (data.error || data.message)) ||
-            `API error ${res.status}`
+        const res = await fetch(`/api/riot/timeline?matchId=${encodeURIComponent(id)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
+        setMatches((prev) =>
+          prev.map((r) =>
+            r.id === id ? { ...r, loadingTimeline: false, timeline: data } : r
+          )
+        );
+      } catch (e: any) {
+        setMatches((prev) =>
+          prev.map((r) =>
+            r.id === id ? { ...r, loadingTimeline: false, error: e.message } : r
+          )
         );
       }
-
-      // Map expected fields explicitly
-      const acct: RiotAccount = {
-        puuid: data.puuid,
-        gameName: data.gameName,
-        tagLine: data.tagLine,
-      };
-
-      setAccount(acct);
-    } catch (err: any) {
-      setError(err?.message || "Unknown error");
-    } finally {
-      setLoading(false);
     }
-  };
+  }
+
+  async function loadMatchDetails(id: string) {
+    setMatches((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, loadingMatch: true, error: null } : r))
+    );
+    try {
+      const res = await fetch(`/api/riot/match?matchId=${encodeURIComponent(id)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
+      setMatches((prev) =>
+        prev.map((r) => (r.id === id ? { ...r, loadingMatch: false, match: data } : r))
+      );
+    } catch (e: any) {
+      setMatches((prev) =>
+        prev.map((r) => (r.id === id ? { ...r, loadingMatch: false, error: e.message } : r))
+      );
+    }
+  }
+
+  async function copyPuuid() {
+    if (!acct?.puuid) return;
+    await navigator.clipboard.writeText(acct.puuid);
+    alert("PUUID copied");
+  }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    fetchAccount();
-  };
-
-  const copyPuuid = async () => {
-    if (!account?.puuid) return;
-    try {
-      await navigator.clipboard.writeText(account.puuid);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Fallback for older browsers
-      const ta = document.createElement("textarea");
-      ta.value = account.puuid;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }
+    lookupAccount();
   };
 
   return (
-    <main className="min-h-screen flex flex-col items-center justify-center p-8">
-      <div className="max-w-md w-full rounded-2xl shadow p-6">
-        <h1 className="text-2xl font-semibold mb-4">PUUID Lookup</h1>
+    <main className="min-h-screen flex flex-col items-center p-6">
+      <div className="w-full max-w-2xl space-y-6">
+        <h1 className="text-2xl font-semibold">ME.GG</h1>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-3">
           <input
             type="text"
             placeholder="Username (e.g. drid)"
@@ -118,51 +156,102 @@ export default function Page() {
           />
           <button
             type="submit"
-            disabled={loading || !gameName.trim() || !tagLine.trim()}
-            className="w-full bg-blue-600 text-white p-2 rounded hover:bg-blue-700 disabled:opacity-50"
+            disabled={loadingAcct || !gameName.trim() || !tagLine.trim()}
+            className="w-full bg-blue-600 text-white p-2 rounded disabled:opacity-50"
           >
-            {loading ? "Searching..." : "Search"}
+            {loadingAcct ? "Searching..." : "Search"}
           </button>
         </form>
 
-        <div className="mt-6 space-y-3">
-          {error && (
-            <div className="text-red-500">
-              <p>Error: {error}</p>
-            </div>
-          )}
+        {acctErr && <p className="text-red-500">Error: {acctErr}</p>}
 
-          {account && (
-            <div className="space-y-2">
-              <div>
-                <span className="font-medium">Game Name:</span> {account.gameName}
-              </div>
-              <div>
-                <span className="font-medium">Tag Line:</span> {account.tagLine}
-              </div>
-              <div className="break-words flex items-center gap-2">
-                <span className="font-medium">PUUID:</span> {account.puuid}
-                <button
-                  type="button"
-                  onClick={copyPuuid}
-                  className="ml-2 px-2 py-1 text-sm border rounded hover:bg-gray-800"
-                  title="Copy PUUID"
-                >
-                  {copied ? "Copied!" : "Copy"}
-                </button>
-              </div>
+        {acct && (
+          <div className="space-y-2 border rounded p-3">
+            <div><span className="font-medium">Game Name:</span> {acct.gameName}</div>
+            <div><span className="font-medium">Tag Line:</span> {acct.tagLine}</div>
+            <div className="break-words">
+              <span className="font-medium">PUUID:</span> {acct.puuid}{" "}
+              <button
+                type="button"
+                onClick={copyPuuid}
+                className="ml-2 border px-2 py-1 text-sm rounded"
+              >
+                Copy
+              </button>
             </div>
-          )}
-          {/* Debug payload visible in UI for now */}
-          {debugPayload && (
-            <details className="mt-2">
-              <summary className="cursor-pointer">Show raw response (debug)</summary>
-              <pre className="mt-2 text-xs whitespace-pre-wrap break-all border rounded p-2">
-                {JSON.stringify(debugPayload, null, 2)}
-              </pre>
-            </details>
-          )}
-        </div>
+
+            <button
+              type="button"
+              onClick={loadMatches}
+              disabled={loadingMatches}
+              className="mt-3 bg-indigo-600 text-white px-3 py-2 rounded disabled:opacity-50"
+            >
+              {loadingMatches ? "Loading matches..." : "Load recent matches"}
+            </button>
+          </div>
+        )}
+
+        {matchesErr && <p className="text-red-500">Error: {matchesErr}</p>}
+
+        {matches.length > 0 && (
+          <div className="space-y-2">
+            <h2 className="text-xl font-semibold">Matches</h2>
+            <ul className="space-y-2">
+              {matches.map((m) => (
+                <li key={m.id} className="border rounded p-3">
+                  <div className="flex items-center justify-between">
+                    <button
+                      className="text-left font-mono underline"
+                      onClick={() => toggleRow(m.id)}
+                      title="Expand/Collapse timeline"
+                    >
+                      {m.expanded ? "▼" : "▶"} {m.id}
+                    </button>
+                    <button
+                      className="border px-2 py-1 rounded text-sm"
+                      onClick={() => loadMatchDetails(m.id)}
+                      disabled={m.loadingMatch}
+                    >
+                      {m.loadingMatch ? "Loading match…" : "Load match"}
+                    </button>
+                  </div>
+
+                  {m.error && <p className="text-red-500 mt-2">Error: {m.error}</p>}
+
+                  {m.expanded && (
+                    <div className="mt-3">
+                      {m.loadingTimeline && <p>Loading timeline…</p>}
+                      {m.timeline && (
+                        <>
+                          <p className="text-sm opacity-70">
+                            Frames: {m.timeline?.info?.frames?.length ?? 0}
+                          </p>
+                          <details className="mt-2">
+                            <summary className="cursor-pointer text-sm underline">
+                              Show raw timeline
+                            </summary>
+                            <pre className="text-xs whitespace-pre-wrap break-all mt-2 border rounded p-2">
+                              {JSON.stringify(m.timeline, null, 2)}
+                            </pre>
+                          </details>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {m.match && (
+                    <details className="mt-3" open>
+                      <summary className="cursor-pointer font-medium">Match details</summary>
+                      <pre className="text-xs whitespace-pre-wrap break-all mt-2 border rounded p-2">
+                        {JSON.stringify(m.match, null, 2)}
+                      </pre>
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
     </main>
   );
